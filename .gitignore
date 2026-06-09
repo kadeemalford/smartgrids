@@ -1,0 +1,40 @@
+# Local Python environment
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# DAS raw and processed data
+training_data/
+*.hdf5
+*.h5
+*.npy
+*.npz
+*.zarr/
+*.hdf5.part
+*.h5.part
+
+# Generated manifests/logs from local runs
+*.csv
+*.log
+
+# Training outputs
+runs/
+checkpoints/
+*.pt
+*.pth
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

@@ -1,0 +1,7 @@
+-meta-heuristica nova
+-diversificacao e intensificacao (mostrar equacoes)
+-fazer mono e multiobjetivo
+-mostrar diagrama da logica
+-comparar benchmark de outras meta heuristicas
+-sphere, rasting, bedrock (monobjetivo)
+-multiobjetivo (fronteira de pareto)

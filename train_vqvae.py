@@ -13,6 +13,7 @@ import json
 import math
 import random
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
+
+
+EARLY_STOPPING_PATIENCE = 5
+EARLY_STOPPING_MIN_DELTA = 0.0
 
 
 class DASSampleDataset(Dataset):
@@ -177,11 +182,18 @@ class VQVAE(nn.Module):
         self.embedding_dim = embedding_dim
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        height, width = x.shape[-2:]
+        multiple = 2**self.downsample_levels
+        pad_height = (multiple - height % multiple) % multiple
+        pad_width = (multiple - width % multiple) % multiple
+        if pad_height or pad_width:
+            x = F.pad(x, (0, pad_width, 0, pad_height))
+
         z = self.encoder(x)
         z_q, vq_loss, indices, perplexity = self.quantizer(z)
         recon = self.decoder(z_q)
-        if recon.shape[-2:] != x.shape[-2:]:
-            recon = recon[..., : x.shape[-2], : x.shape[-1]]
+        if recon.shape[-2:] != (height, width):
+            recon = recon[..., :height, :width]
         return recon, vq_loss, indices, perplexity
 
 
@@ -217,6 +229,10 @@ def estimate_compression_ratio(x: torch.Tensor, indices: torch.Tensor, num_embed
     return original_bits / max(index_bits, 1)
 
 
+def average_metrics(totals: dict[str, float], count: int) -> dict[str, float]:
+    return {key: value / max(count, 1) for key, value in totals.items()}
+
+
 def run_epoch(
     model: VQVAE,
     loader: DataLoader,
@@ -225,6 +241,12 @@ def run_epoch(
     recon_loss_name: str,
     grad_clip: float,
     input_bits: int,
+    use_amp: bool,
+    scaler: torch.amp.GradScaler | None,
+    grad_accum_steps: int,
+    epoch: int,
+    checkpoint_every: int,
+    checkpoint_callback: Callable[[int, dict[str, float]], None] | None,
 ) -> dict[str, float]:
     training = optimizer is not None
     model.train(training)
@@ -244,27 +266,45 @@ def run_epoch(
 
     progress = tqdm(loader, leave=False, desc="train" if training else "val")
     context = torch.enable_grad() if training else torch.no_grad()
+    if training:
+        optimizer.zero_grad(set_to_none=True)
+
+    num_batches = len(loader)
     with context:
-        for x in progress:
+        for batch_idx, x in enumerate(progress, start=1):
             x = x.to(device, non_blocking=True)
-            recon, vq_loss, indices, perplexity = model(x)
-            if recon_loss_name == "l1":
-                recon_loss = F.l1_loss(recon, x)
-            elif recon_loss_name == "mse":
-                recon_loss = F.mse_loss(recon, x)
-            else:
-                recon_loss = 0.5 * F.mse_loss(recon, x) + 0.5 * F.l1_loss(recon, x)
-            loss = recon_loss + vq_loss
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                recon, vq_loss, indices, perplexity = model(x)
+                if recon_loss_name == "l1":
+                    recon_loss = F.l1_loss(recon, x)
+                elif recon_loss_name == "mse":
+                    recon_loss = F.mse_loss(recon, x)
+                else:
+                    recon_loss = 0.5 * F.mse_loss(recon, x) + 0.5 * F.l1_loss(recon, x)
+                loss = recon_loss + vq_loss
 
             if training:
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                if grad_clip > 0:
-                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                optimizer.step()
+                loss_for_backward = loss / grad_accum_steps
+                if scaler is not None:
+                    scaler.scale(loss_for_backward).backward()
+                    if batch_idx % grad_accum_steps == 0 or batch_idx == num_batches:
+                        if grad_clip > 0:
+                            scaler.unscale_(optimizer)
+                            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                        scaler.step(optimizer)
+                        scaler.update()
+                        optimizer.zero_grad(set_to_none=True)
+                else:
+                    loss_for_backward.backward()
+                    if batch_idx % grad_accum_steps == 0 or batch_idx == num_batches:
+                        if grad_clip > 0:
+                            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                        optimizer.step()
+                        optimizer.zero_grad(set_to_none=True)
 
-            metrics = compute_metrics(x, recon, indices, model.num_embeddings)
-            compression_ratio = estimate_compression_ratio(x, indices, model.num_embeddings, input_bits)
+            with torch.no_grad():
+                metrics = compute_metrics(x, recon, indices, model.num_embeddings)
+                compression_ratio = estimate_compression_ratio(x, indices, model.num_embeddings, input_bits)
             batch_size = x.shape[0]
             totals["loss"] += loss.item() * batch_size
             totals["recon_loss"] += recon_loss.item() * batch_size
@@ -275,8 +315,10 @@ def run_epoch(
                 totals[key] += value * batch_size
             count += batch_size
             progress.set_postfix(loss=loss.item(), mse=metrics["mse"], snr=metrics["snr_db"])
+            if training and checkpoint_callback is not None and checkpoint_every > 0 and batch_idx % checkpoint_every == 0:
+                checkpoint_callback(batch_idx, average_metrics(totals, count))
 
-    return {key: value / max(count, 1) for key, value in totals.items()}
+    return average_metrics(totals, count)
 
 
 def append_metrics(path: Path, row: dict[str, float | int | str]) -> None:
@@ -289,9 +331,43 @@ def append_metrics(path: Path, row: dict[str, float | int | str]) -> None:
         writer.writerow(row)
 
 
+def args_to_json_dict(args: argparse.Namespace) -> dict[str, object]:
+    return {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
+
+
+def build_checkpoint(
+    args: argparse.Namespace,
+    model: VQVAE,
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.amp.GradScaler | None,
+    epoch: int,
+    model_parameters: int,
+    train_metrics: dict[str, float] | None = None,
+    val_metrics: dict[str, float] | None = None,
+    batch: int | None = None,
+) -> dict[str, object]:
+    checkpoint: dict[str, object] = {
+        "epoch": epoch,
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "config": args_to_json_dict(args),
+        "model_parameters": model_parameters,
+    }
+    if scaler is not None:
+        checkpoint["scaler_state_dict"] = scaler.state_dict()
+    if train_metrics is not None:
+        checkpoint["train_metrics"] = train_metrics
+    if val_metrics is not None:
+        checkpoint["val_metrics"] = val_metrics
+    if batch is not None:
+        checkpoint["batch"] = batch
+        checkpoint["partial_epoch"] = True
+    return checkpoint
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train a CNN VQ-VAE on processed DAS samples.")
-    parser.add_argument("--samples-dir", type=Path, default=Path("training_data/samples"))
+    parser.add_argument("--samples-dir", type=Path, default=Path("training_data/processed_samples"))
     parser.add_argument("--output-dir", type=Path, default=Path("runs/vqvae"))
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -309,9 +385,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--normalize", choices=["none", "per-sample", "per-channel"], default="per-sample")
     parser.add_argument("--crop-time", type=int, default=None, help="Optional random temporal crop length.")
     parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--grad-accum-steps", type=int, default=1, help="Accumulate gradients over this many batches.")
     parser.add_argument("--input-bits", type=int, default=32, help="Bits per original scalar for compression estimate.")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--amp", action="store_true", help="Use CUDA mixed precision to reduce GPU memory usage.")
     parser.add_argument("--save-every", type=int, default=5)
+    parser.add_argument("--checkpoint-every", type=int, default=1000, help="Save an in-epoch checkpoint every N training batches. Use 0 to disable.")
+    parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint path to resume model and optimizer state.")
     return parser.parse_args()
 
 
@@ -320,12 +400,14 @@ def main() -> int:
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     np.random.seed(args.seed)
+    if args.grad_accum_steps < 1:
+        raise ValueError("--grad-accum-steps must be >= 1")
     torch.backends.cudnn.benchmark = True
 
     device = torch.device(args.device)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with (args.output_dir / "config.json").open("w") as fp:
-        json.dump(vars(args) | {"samples_dir": str(args.samples_dir), "output_dir": str(args.output_dir)}, fp, indent=2)
+        json.dump(args_to_json_dict(args), fp, indent=2)
 
     dataset = DASSampleDataset(args.samples_dir, normalize=args.normalize, crop_time=args.crop_time)
     train_idx, val_idx = split_indices(len(dataset), args.val_fraction, args.seed)
@@ -354,64 +436,128 @@ def main() -> int:
         commitment_cost=args.commitment_cost,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    use_amp = args.amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp) if use_amp else None
 
     n_params = sum(p.numel() for p in model.parameters())
+    start_epoch = 1
+    if args.resume is not None:
+        checkpoint = torch.load(args.resume, map_location=device, weights_only=False)
+        model.load_state_dict(checkpoint["model_state_dict"])
+        if "optimizer_state_dict" in checkpoint:
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if scaler is not None and "scaler_state_dict" in checkpoint:
+            scaler.load_state_dict(checkpoint["scaler_state_dict"])
+        start_epoch = int(checkpoint.get("epoch", 0)) + 1
+        print(f"Resumed checkpoint: {args.resume}")
+        if checkpoint.get("partial_epoch"):
+            print("Checkpoint was saved mid-epoch; resuming from the next epoch with the saved weights.")
+
     print(f"Samples: train={len(train_idx)} val={len(val_idx)}")
     print(f"Model parameters: {n_params:,}")
     print(f"Device: {device}")
+    print(f"AMP: {'enabled' if use_amp else 'disabled'}")
+    print(f"Effective batch size: {args.batch_size * args.grad_accum_steps}")
+    print(f"Early stopping: patience={EARLY_STOPPING_PATIENCE} min_delta={EARLY_STOPPING_MIN_DELTA}")
 
     best_val = float("inf")
+    epochs_without_improvement = 0
     metrics_path = args.output_dir / "metrics.csv"
-    for epoch in range(1, args.epochs + 1):
-        started = time.perf_counter()
-        train_metrics = run_epoch(
-            model,
-            train_loader,
-            optimizer,
-            device,
-            args.recon_loss,
-            args.grad_clip,
-            args.input_bits,
-        )
-        val_metrics = run_epoch(
-            model,
-            val_loader,
-            None,
-            device,
-            args.recon_loss,
-            args.grad_clip,
-            args.input_bits,
-        )
-        elapsed = time.perf_counter() - started
-        row: dict[str, float | int | str] = {"epoch": epoch, "elapsed_sec": elapsed}
-        row.update({f"train_{key}": value for key, value in train_metrics.items()})
-        row.update({f"val_{key}": value for key, value in val_metrics.items()})
-        append_metrics(metrics_path, row)
+    current_epoch = start_epoch
+    try:
+        for epoch in range(start_epoch, args.epochs + 1):
+            current_epoch = epoch
 
-        print(
-            f"epoch={epoch:03d} "
-            f"train_loss={train_metrics['loss']:.5f} val_loss={val_metrics['loss']:.5f} "
-            f"val_mse={val_metrics['mse']:.5f} val_snr={val_metrics['snr_db']:.2f}dB "
-            f"val_ppl={val_metrics['perplexity']:.1f} val_code_usage={val_metrics['code_usage']:.3f} "
-            f"est_cr={val_metrics['compression_ratio']:.1f}x elapsed={elapsed:.1f}s"
-        )
+            def save_in_progress_checkpoint(batch: int, train_metrics: dict[str, float]) -> None:
+                checkpoint = build_checkpoint(
+                    args,
+                    model,
+                    optimizer,
+                    scaler,
+                    epoch,
+                    n_params,
+                    train_metrics=train_metrics,
+                    batch=batch,
+                )
+                torch.save(checkpoint, args.output_dir / "in_progress.pt")
 
-        checkpoint = {
-            "epoch": epoch,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "config": vars(args),
-            "train_metrics": train_metrics,
-            "val_metrics": val_metrics,
-            "model_parameters": n_params,
-        }
-        if val_metrics["loss"] < best_val:
-            best_val = val_metrics["loss"]
-            torch.save(checkpoint, args.output_dir / "best.pt")
-        if args.save_every and epoch % args.save_every == 0:
-            torch.save(checkpoint, args.output_dir / f"epoch_{epoch:03d}.pt")
+            started = time.perf_counter()
+            train_metrics = run_epoch(
+                model,
+                train_loader,
+                optimizer,
+                device,
+                args.recon_loss,
+                args.grad_clip,
+                args.input_bits,
+                use_amp,
+                scaler,
+                args.grad_accum_steps,
+                epoch,
+                args.checkpoint_every,
+                save_in_progress_checkpoint,
+            )
+            val_metrics = run_epoch(
+                model,
+                val_loader,
+                None,
+                device,
+                args.recon_loss,
+                args.grad_clip,
+                args.input_bits,
+                use_amp,
+                None,
+                1,
+                epoch,
+                0,
+                None,
+            )
+            elapsed = time.perf_counter() - started
+            row: dict[str, float | int | str] = {"epoch": epoch, "elapsed_sec": elapsed}
+            row.update({f"train_{key}": value for key, value in train_metrics.items()})
+            row.update({f"val_{key}": value for key, value in val_metrics.items()})
+            append_metrics(metrics_path, row)
 
-    torch.save({"model_state_dict": model.state_dict(), "config": vars(args)}, args.output_dir / "last.pt")
+            print(
+                f"epoch={epoch:03d} "
+                f"train_loss={train_metrics['loss']:.5f} val_loss={val_metrics['loss']:.5f} "
+                f"val_mse={val_metrics['mse']:.5f} val_snr={val_metrics['snr_db']:.2f}dB "
+                f"val_ppl={val_metrics['perplexity']:.1f} val_code_usage={val_metrics['code_usage']:.3f} "
+                f"est_cr={val_metrics['compression_ratio']:.1f}x elapsed={elapsed:.1f}s"
+            )
+
+            checkpoint = build_checkpoint(
+                args,
+                model,
+                optimizer,
+                scaler,
+                epoch,
+                n_params,
+                train_metrics=train_metrics,
+                val_metrics=val_metrics,
+            )
+            improved = val_metrics["loss"] < best_val - EARLY_STOPPING_MIN_DELTA
+            if improved:
+                best_val = val_metrics["loss"]
+                epochs_without_improvement = 0
+                torch.save(checkpoint, args.output_dir / "best.pt")
+            else:
+                epochs_without_improvement += 1
+            if args.save_every and epoch % args.save_every == 0:
+                torch.save(checkpoint, args.output_dir / f"epoch_{epoch:03d}.pt")
+            torch.save(checkpoint, args.output_dir / "last.pt")
+            if epochs_without_improvement >= EARLY_STOPPING_PATIENCE:
+                print(
+                    f"Early stopping at epoch {epoch}: "
+                    f"val_loss did not improve for {EARLY_STOPPING_PATIENCE} epochs."
+                )
+                break
+    except KeyboardInterrupt:
+        checkpoint = build_checkpoint(args, model, optimizer, scaler, current_epoch, n_params)
+        torch.save(checkpoint, args.output_dir / "interrupted.pt")
+        print(f"\nInterrupted. Saved checkpoint to {args.output_dir / 'interrupted.pt'}")
+        return 130
+
     return 0
 
 

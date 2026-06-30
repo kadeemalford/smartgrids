@@ -24,13 +24,18 @@ O projeto tambem foi motivado pelo artigo de Ni et al. 2024, *Wavefield Reconstr
 .
 ├── bibliography/                         # Artigos e materiais suplementares
 ├── download_training_data.py             # Baixa arquivos DAS .hdf5 brutos
-├── prepare_training_data.py              # Extrai blocos de canais dos .hdf5 locais
+├── prepare_training_data.py              # Extrai samples de treino dos .hdf5 locais
+├── prepare_test_data.py                  # Extrai samples holdout sem sobreposicao com treino
 ├── train_vqvae.py                        # Treina um VQ-VAE CNN nos samples processados
+├── evaluate_vqvae.py                     # Avalia checkpoint em samples holdout e salva reconstrucoes
 ├── ooi24_data_example_and_cable_info.ipynb
 ├── requirements.txt
 └── training_data/                        # Ignorado pelo git
     ├── raw_data/                         # .hdf5 brutos baixados
-    └── samples/                          # samples .npy/.npz para treino
+    ├── processed_samples/                # samples .npy/.npz para treino
+    ├── processed_samples_test/           # samples holdout .npy/.npz para teste
+    ├── processed_manifest.csv            # manifesto dos samples de treino
+    └── processed_manifest_test.csv       # manifesto dos samples de teste
 ```
 
 O diretorio `training_data/`, os checkpoints e as metricas geradas sao ignorados pelo git.
@@ -139,7 +144,7 @@ Extraia blocos canal-tempo dos arquivos brutos locais:
 Isso produz arquivos como:
 
 ```text
-training_data/samples/sample_00000000.npy
+training_data/processed_samples/sample_00000000.npy
 ```
 
 Cada sample tem shape:
@@ -162,7 +167,7 @@ training_data/processed_manifest.csv
 
 Esse manifesto registra de qual arquivo bruto e de quais canais cada sample veio.
 
-Importante: o script de processamento nao sobrescreve tudo automaticamente. Se `training_data/samples/` ja tiver samples, ele continua a partir do proximo `sample_id`. Se mudar parametros como `channels-per-sample`, `dtype` ou `normalization`, use outro `--output-dir` ou limpe os samples antigos para evitar misturar datasets diferentes.
+Importante: o script de processamento nao sobrescreve tudo automaticamente. Se `training_data/processed_samples/` ja tiver samples, ele continua a partir do proximo `sample_id`. Se mudar parametros como `channels-per-sample`, `dtype` ou `normalization`, use outro `--output-dir` ou limpe os samples antigos para evitar misturar datasets diferentes.
 
 ### 3. Treinar O VQ-VAE
 
@@ -170,7 +175,7 @@ Treine o modelo nos samples processados:
 
 ```bash
 .venv/bin/python train_vqvae.py \
-  --samples-dir training_data/samples \
+  --samples-dir training_data/processed_samples \
   --output-dir runs/vqvae_512ch \
   --epochs 30 \
   --batch-size 4 \
@@ -198,10 +203,68 @@ Saidas do treino:
 ```text
 runs/vqvae_512ch/
 ├── best.pt
+├── interrupted.pt                        # se o treino for interrompido
+├── in_progress.pt                        # checkpoint intra-epoca
 ├── last.pt
 ├── metrics.csv
 └── config.json
 ```
+
+### 4. Criar Samples Holdout Para Teste
+
+Depois de gerar `training_data/processed_samples/`, crie um conjunto de teste sem sobreposicao com os arquivos brutos usados no treino:
+
+```bash
+.venv/bin/python prepare_test_data.py \
+  --processed-gb 10 \
+  --raw-dir training_data/raw_data \
+  --output-dir training_data \
+  --channels-per-sample 512 \
+  --samples-per-file 6 \
+  --output-format npy \
+  --dtype float32 \
+  --normalization none
+```
+
+Esse script escreve:
+
+```text
+training_data/processed_samples_test/sample_00000000.npy
+training_data/processed_manifest_test.csv
+```
+
+Regra importante: `prepare_test_data.py` le `training_data/processed_manifest.csv` e exclui qualquer arquivo bruto `date/source_filename` que ja foi usado para gerar os samples de treino. Ou seja, o teste e holdout no nivel de arquivo HDF5 bruto, nao apenas no nivel de bloco de canais.
+
+Se `training_data/processed_samples_test/` e `training_data/processed_manifest_test.csv` ja existirem, o script continua a partir do proximo `sample_id` e tambem evita reutilizar arquivos brutos que ja tenham sido usados em testes anteriores.
+
+### 5. Avaliar O Checkpoint Em Dados Holdout
+
+Avalie o melhor checkpoint em dados nunca vistos:
+
+```bash
+.venv/bin/python evaluate_vqvae.py \
+  --checkpoint runs/vqvae_512ch/best.pt \
+  --samples-dir training_data/processed_samples_test \
+  --output-dir runs/vqvae_512ch_eval_test \
+  --device cuda \
+  --save-images 16
+```
+
+Saidas tipicas:
+
+```text
+runs/vqvae_512ch_eval_test/
+└── results/
+    ├── per_sample_metrics.csv
+    ├── summary.json
+    └── images/
+        ├── sample_0000_raw.pgm
+        ├── sample_0000_recon.pgm
+        ├── sample_0000_error.pgm
+        └── sample_0000_arrays.npz
+```
+
+Os arquivos `.pgm` permitem inspecao visual de `raw`, `recon` e `error` sem depender de bibliotecas extras de plot. Os arquivos `.npz` guardam os arrays numericos correspondentes.
 
 ## Decisoes De Projeto Atuais
 

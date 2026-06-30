@@ -1,22 +1,26 @@
 # Experimentos de Compressao DAS com VQ-VAE
 
-Este repositorio investiga compressao aprendida para dados de Distributed Acoustic Sensing (DAS) offshore do experimento multiplexado OOI RCA de 2024.
+Este repositorio investiga compressao aprendida para dados de Distributed Acoustic Sensing (DAS) do experimento multiplexado OOI RCA 2024.
 
-O objetivo inicial e treinar um Vector-Quantized Variational Autoencoder (VQ-VAE) em blocos canal-tempo de DAS. A ideia e representar os dados brutos por indices latentes discretos, reduzindo custo de armazenamento/transmissao e mantendo informacao suficiente para reconstruir o campo de ondas com perda aceitavel.
+O foco atual e um pipeline simples e reproduzivel para:
+
+1. baixar arquivos HDF5 brutos do experimento;
+2. extrair amostras canal-tempo processadas;
+3. treinar um VQ-VAE convolucional 2D;
+4. criar um conjunto holdout de teste sem sobreposicao com treino;
+5. avaliar checkpoints e salvar metricas e reconstrucoes.
+
+Em termos práticos:
 
 ```text
-arquivos DAS HDF5 -> blocos canal-tempo -> VQ-VAE -> indices discretos -> reconstrucao
+arquivos HDF5 brutos -> samples [canal, tempo] -> VQ-VAE -> codigos discretos -> reconstrucao
 ```
 
-No longo prazo, a mesma representacao comprimida pode ser usada tambem para deteccao/classificacao de eventos sismicos ou acusticos.
+## Contexto
 
-## Contexto Cientifico
+O volume de dados DAS e um gargalo importante, especialmente em aquisicoes continuas. Este repositorio explora compressao com perda orientada por reconstrucao, com o objetivo de reduzir custo de armazenamento e transmissao sem perder informacao demais para uso posterior.
 
-O artigo-alvo e *Multiplexed Distributed Acoustic Sensing Offshore Central Oregon*. Ele mostra que DAS pode operar em fibra submarina ativa, multiplexado com telecomunicacoes, sem degradar a comunicacao.
-
-Um gargalo importante que permanece e o volume de dados. O experimento de 2024 gerou centenas de GB por dia para um unico cabo. Este repositorio ataca esse problema pelo pre-processamento/compressao dos dados DAS.
-
-O projeto tambem foi motivado pelo artigo de Ni et al. 2024, *Wavefield Reconstruction of Distributed Acoustic Sensing: Lossy Compression, Wavefield Separation, and Edge Computing*. Esse artigo usa SHRED/INR para reconstrucao e compressao, mas SHRED tende a reconstruir melhor baixas frequencias e pode perder transientes de alta frequencia. O VQ-VAE e explorado aqui como alternativa discreta, potencialmente mais adequada para codificacao e futura deteccao orientada a eventos.
+O projeto foi motivado por trabalhos sobre DAS offshore multiplexado e por abordagens recentes de reconstrucao/compressao de wavefields. Aqui, o caminho atual e um VQ-VAE com codebook discreto, pensado como base para compressao e possiveis tarefas futuras de analise orientada a eventos.
 
 ## Estrutura Do Repositorio
 
@@ -24,25 +28,21 @@ O projeto tambem foi motivado pelo artigo de Ni et al. 2024, *Wavefield Reconstr
 .
 ├── bibliography/                         # Artigos e materiais suplementares
 ├── download_training_data.py             # Baixa arquivos DAS .hdf5 brutos
-├── prepare_training_data.py              # Extrai samples de treino dos .hdf5 locais
-├── prepare_test_data.py                  # Extrai samples holdout sem sobreposicao com treino
-├── train_vqvae.py                        # Treina um VQ-VAE CNN nos samples processados
-├── evaluate_vqvae.py                     # Avalia checkpoint em samples holdout e salva reconstrucoes
+├── prepare_training_data.py              # Gera samples processados para treino
+├── prepare_test_data.py                  # Gera samples holdout sem sobreposicao com treino
+├── train_vqvae.py                        # Treina um VQ-VAE CNN 2D
+├── evaluate_vqvae.py                     # Avalia checkpoint e salva metricas/reconstrucoes
 ├── ooi24_data_example_and_cable_info.ipynb
 ├── requirements.txt
-└── training_data/                        # Ignorado pelo git
-    ├── raw_data/                         # .hdf5 brutos baixados
-    ├── processed_samples/                # samples .npy/.npz para treino
-    ├── processed_samples_test/           # samples holdout .npy/.npz para teste
-    ├── processed_manifest.csv            # manifesto dos samples de treino
-    └── processed_manifest_test.csv       # manifesto dos samples de teste
+├── training_data/                        # Saida local ignorada pelo git
+└── runs/                                 # Checkpoints e metricas locais ignorados pelo git
 ```
 
-O diretorio `training_data/`, os checkpoints e as metricas geradas sao ignorados pelo git.
+Arquivos e diretorios gerados localmente, como `training_data/`, `runs/`, `.pt`, `.npy`, `.npz` e `.csv`, sao ignorados pelo git.
 
 ## Ambiente
 
-Crie e ative um ambiente virtual local:
+Crie e ative um ambiente virtual:
 
 ```bash
 python3 -m venv .venv
@@ -51,19 +51,21 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Dependencias principais:
+Dependencias atuais:
 
 ```text
 h5py
 numpy
+torch
+tqdm
 ```
 
-## Fonte Dos Dados
+## Dados
 
-Os dados OOI DAS 2024 estao disponiveis em:
+Os dados OOI DAS 2024 sao acessados no formato:
 
 ```text
-http://piweb.ooirsn.uw.edu/das24/data/{data}/dphi/{arquivo}.hdf5
+http://piweb.ooirsn.uw.edu/das24/data/{date}/dphi/{arquivo}.hdf5
 ```
 
 Exemplo:
@@ -72,25 +74,35 @@ Exemplo:
 http://piweb.ooirsn.uw.edu/das24/data/20240508/dphi/000005.hdf5
 ```
 
-Cada arquivo bruto contem cerca de 10 segundos de dados DAS. Um arquivo representativo tem:
+Os scripts deste repositorio assumem os dias atualmente suportados em `DEFAULT_WINDOWS`:
 
 ```text
-dataset: /data
-shape:   (2000, 15000)
-dtype:   float32
-eixo 0:  tempo
-eixo 1:  canal
+20240506
+20240507
+20240508
+20240509
+20240510
 ```
 
-Como a taxa de amostragem e `200 Hz`, os `2000` pontos temporais correspondem a aproximadamente `10 s`.
+Cada arquivo bruto contem um dataset 2D em `data`, com formato geral:
 
-Observacao sobre unidade de tamanho: os scripts usam GB decimal, isto e:
+```text
+[tempo, canal]
+```
+
+O pipeline de pre-processamento converte isso para samples no formato:
+
+```text
+[canal, tempo]
+```
+
+Observacao sobre unidade de tamanho: os scripts usam GB decimal.
 
 ```text
 1 GB = 1.000.000.000 bytes
 ```
 
-O comando `du -sh` do Linux normalmente mostra GiB, embora use a letra `G`. Para comparar com os scripts, use:
+Para comparar com tamanhos reportados pelo sistema, prefira:
 
 ```bash
 du -sh --si training_data/raw_data/
@@ -98,87 +110,92 @@ du -sh --si training_data/raw_data/
 
 ## Fluxo De Trabalho
 
-### 1. Baixar Arquivos HDF5 Brutos
+### 1. Baixar Arquivos Brutos
 
-Baixe um subconjunto aleatorio e distribuido no tempo:
+Baixe um subconjunto distribuido no tempo:
 
 ```bash
-.venv/bin/python download_training_data.py --gb 100 --workers 4
+.venv/bin/python download_training_data.py --gb 20 --workers 4
 ```
 
-Por padrao, os arquivos sao salvos em:
+Por padrao, os arquivos vao para:
 
 ```text
-training_data/raw_data/{data}/{HHMMSS}.hdf5
+training_data/raw_data/{date}/{HHMMSS}.hdf5
 ```
 
 Opcoes uteis:
 
 ```bash
---gb 100                  # tamanho alvo de dados brutos, em GB decimal
---workers 4               # downloads paralelos
---dates 20240507 20240508 # restringe datas
---seed 2024               # ordem aleatoria reprodutivel
+--gb 20
+--workers 4
+--dates 20240507 20240508
+--seed 2024
+--flat
 ```
 
-O script pula arquivos que ja existem. Ele nao deve baixar o mesmo arquivo novamente se o `.hdf5` final ja estiver presente.
+Comportamento relevante:
 
-O download costuma ser o gargalo principal. Se o servidor ficar instavel, reduza `--workers` para `2` ou `1`.
+1. o script para quando a pasta de destino atinge o tamanho alvo;
+2. arquivos ja existentes sao pulados;
+3. um manifesto de download e escrito em `training_data/download_manifest.csv`.
 
-### 2. Criar Samples Processados
+### 2. Gerar Samples De Treino
 
-Extraia blocos canal-tempo dos arquivos brutos locais:
+Extraia blocos canal-tempo a partir dos HDF5 locais:
 
 ```bash
 .venv/bin/python prepare_training_data.py \
-  --processed-gb 100 \
+  --processed-gb 20 \
   --raw-dir training_data/raw_data \
   --output-dir training_data \
-  --channels-per-sample 512 \
-  --samples-per-file 6 \
+  --channels-per-sample 256 \
+  --samples-per-file 4 \
   --output-format npy \
   --dtype float32 \
   --normalization none
 ```
 
-Isso produz arquivos como:
+Saidas principais:
 
 ```text
 training_data/processed_samples/sample_00000000.npy
+training_data/processed_manifest.csv
 ```
 
-Cada sample tem shape:
+Cada sample salvo tem shape:
 
 ```text
 [channels, time]
 ```
 
-Exemplo:
+Parametros importantes:
 
 ```text
-[512, 2000]
+--channels-per-sample   largura do bloco de canais contiguos
+--samples-per-file      quantos blocos extrair de cada HDF5
+--channel-sampling      random ou even
+--output-format         npy ou npz
+--dtype                 float32 ou float16
+--normalization         none, global-standard ou channel-standard
 ```
 
-O script tambem escreve:
+Comportamento relevante:
 
-```text
-training_data/processed_manifest.csv
-```
-
-Esse manifesto registra de qual arquivo bruto e de quais canais cada sample veio.
-
-Importante: o script de processamento nao sobrescreve tudo automaticamente. Se `training_data/processed_samples/` ja tiver samples, ele continua a partir do proximo `sample_id`. Se mudar parametros como `channels-per-sample`, `dtype` ou `normalization`, use outro `--output-dir` ou limpe os samples antigos para evitar misturar datasets diferentes.
+1. o script continua a partir do proximo `sample_id` se a pasta ja existir;
+2. o manifesto registra arquivo bruto de origem, intervalo de canais e metadados basicos;
+3. se voce mudar formato, normalizacao ou geometria das amostras, evite misturar saidas antigas e novas no mesmo diretorio.
 
 ### 3. Treinar O VQ-VAE
 
-Treine o modelo nos samples processados:
+Treine o modelo com os samples processados:
 
 ```bash
 .venv/bin/python train_vqvae.py \
   --samples-dir training_data/processed_samples \
-  --output-dir runs/vqvae_512ch \
-  --epochs 30 \
-  --batch-size 4 \
+  --output-dir runs/vqvae \
+  --epochs 20 \
+  --batch-size 8 \
   --base-channels 64 \
   --embedding-dim 128 \
   --num-embeddings 2048 \
@@ -186,66 +203,89 @@ Treine o modelo nos samples processados:
   --normalize per-sample
 ```
 
-Se faltar memoria de GPU, reduza:
-
-```bash
---batch-size 2
-```
-
-ou:
-
-```bash
---base-channels 32
-```
-
-Saidas do treino:
+Principais argumentos de treino:
 
 ```text
-runs/vqvae_512ch/
-├── best.pt
-├── interrupted.pt                        # se o treino for interrompido
-├── in_progress.pt                        # checkpoint intra-epoca
-├── last.pt
-├── metrics.csv
-└── config.json
+--recon-loss            mse, l1 ou mse_l1
+--normalize             none, per-sample ou per-channel
+--crop-time             crop temporal aleatorio opcional
+--amp                   mixed precision em CUDA
+--grad-accum-steps      acumulacao de gradiente
+--resume                retoma de um checkpoint existente
+--checkpoint-every      salva checkpoint intra-epoca
 ```
 
-### 4. Criar Samples Holdout Para Teste
+Saidas tipicas:
 
-Depois de gerar `training_data/processed_samples/`, crie um conjunto de teste sem sobreposicao com os arquivos brutos usados no treino:
+```text
+runs/vqvae/
+├── best.pt
+├── last.pt
+├── metrics.csv
+├── config.json
+├── epoch_005.pt
+├── in_progress.pt
+└── interrupted.pt
+```
+
+Comportamento relevante:
+
+1. o split treino/validacao e aleatorio, controlado por `--val-fraction` e `--seed`;
+2. o treino usa early stopping fixo no codigo;
+3. `best.pt` guarda o melhor modelo segundo `val_loss`;
+4. `last.pt` guarda o estado mais recente;
+5. `--resume` restaura modelo e otimizador e continua do proximo epoch.
+
+Se houver limitacao de memoria de GPU, as alavancas mais diretas sao:
+
+```bash
+--batch-size 1
+--base-channels 32
+--amp
+--grad-accum-steps 2
+--crop-time 1024
+```
+
+### 4. Gerar Samples Holdout De Teste
+
+Depois de gerar o conjunto de treino, crie um conjunto de teste sem reutilizar os mesmos arquivos brutos:
 
 ```bash
 .venv/bin/python prepare_test_data.py \
-  --processed-gb 10 \
+  --processed-gb 5 \
   --raw-dir training_data/raw_data \
   --output-dir training_data \
-  --channels-per-sample 512 \
-  --samples-per-file 6 \
+  --channels-per-sample 256 \
+  --samples-per-file 4 \
   --output-format npy \
   --dtype float32 \
   --normalization none
 ```
 
-Esse script escreve:
+Saidas principais:
 
 ```text
 training_data/processed_samples_test/sample_00000000.npy
 training_data/processed_manifest_test.csv
 ```
 
-Regra importante: `prepare_test_data.py` le `training_data/processed_manifest.csv` e exclui qualquer arquivo bruto `date/source_filename` que ja foi usado para gerar os samples de treino. Ou seja, o teste e holdout no nivel de arquivo HDF5 bruto, nao apenas no nivel de bloco de canais.
+Regra central desse script:
 
-Se `training_data/processed_samples_test/` e `training_data/processed_manifest_test.csv` ja existirem, o script continua a partir do proximo `sample_id` e tambem evita reutilizar arquivos brutos que ja tenham sido usados em testes anteriores.
+1. ele le `training_data/processed_manifest.csv`;
+2. exclui qualquer `date/source_filename` ja usado no treino;
+3. tambem evita reutilizar arquivos brutos ja consumidos por testes anteriores.
 
-### 5. Avaliar O Checkpoint Em Dados Holdout
+Ou seja, o holdout e no nivel de arquivo HDF5 bruto, nao apenas no nivel de blocos de canais.
 
-Avalie o melhor checkpoint em dados nunca vistos:
+### 5. Avaliar Um Checkpoint
+
+Avalie um checkpoint treinado em samples de validacao ou de teste:
 
 ```bash
 .venv/bin/python evaluate_vqvae.py \
-  --checkpoint runs/vqvae_512ch/best.pt \
+  --checkpoint runs/vqvae/best.pt \
   --samples-dir training_data/processed_samples_test \
-  --output-dir runs/vqvae_512ch_eval_test \
+  --output-dir runs/vqvae_eval \
   --device cuda \
   --save-images 16
 ```
@@ -253,7 +293,7 @@ Avalie o melhor checkpoint em dados nunca vistos:
 Saidas tipicas:
 
 ```text
-runs/vqvae_512ch_eval_test/
+runs/vqvae_eval/
 └── results/
     ├── per_sample_metrics.csv
     ├── summary.json
@@ -264,77 +304,44 @@ runs/vqvae_512ch_eval_test/
         └── sample_0000_arrays.npz
 ```
 
-Os arquivos `.pgm` permitem inspecao visual de `raw`, `recon` e `error` sem depender de bibliotecas extras de plot. Os arquivos `.npz` guardam os arrays numericos correspondentes.
+O script reutiliza a configuracao principal do checkpoint quando apropriado, especialmente `normalize` e `crop_time`, e ativa autocast em CUDA quando o checkpoint foi treinado com AMP.
 
-## Decisoes De Projeto Atuais
+Arquivos gerados:
 
-As amostras sao blocos contiguos de canais, nao canais totalmente aleatorios. Isso e intencional, porque a CNN 2D assume vizinhanca espacial local. Ondas DAS aparecem como padroes coerentes no plano canal-tempo; sortear canais individuais destruiria essa geometria.
-
-Uma configuracao inicial razoavel para gerar dados processados e:
-
-```text
-channels_per_sample = 512
-samples_per_file = 6
-```
-
-Isso extrai cerca de:
-
-```text
-512 * 6 = 3072 canais-equivalentes por arquivo
-3072 / 15000 ≈ 20.5%
-```
-
-Ou seja, uma cobertura aproximada de 1/5 dos canais por arquivo bruto.
-
-Para prototipos menores, use:
-
-```text
-channels_per_sample = 256
-samples_per_file = 4
-```
+1. `summary.json`: medias agregadas da avaliacao;
+2. `per_sample_metrics.csv`: metricas por sample;
+3. `images/*.pgm`: visualizacao simples de `raw`, `recon` e `error`;
+4. `images/*_arrays.npz`: arrays numericos correspondentes.
 
 ## Modelo Atual
 
-O modelo em `train_vqvae.py` e um VQ-VAE com encoder/decoder CNN 2D:
+O modelo implementado em `train_vqvae.py` e um VQ-VAE convolucional 2D:
 
 ```text
 entrada -> encoder CNN -> quantizador vetorial -> decoder CNN -> reconstrucao
 ```
 
-Parametros importantes:
+Parametros estruturais principais:
 
 ```text
---num-embeddings      numero de vetores no codebook
---embedding-dim       dimensao de cada vetor do codebook
---downsample-levels   numero de estagios 2x de downsampling no encoder
---base-channels       largura base da CNN
+--base-channels
+--embedding-dim
+--num-embeddings
+--downsample-levels
+--commitment-cost
 ```
 
-Configuracao inicial sugerida:
+O modelo recebe tensores com shape:
 
 ```text
-num_embeddings = 2048
-embedding_dim = 128
-downsample_levels = 4
-base_channels = 64
+[B, 1, channels, time]
 ```
 
-Com `2048` embeddings, cada indice latente requer aproximadamente:
+Se `channels` ou `time` nao forem multiplos de `2 ** downsample_levels`, o codigo faz padding automatico antes do encoder e recorta a saida no decoder.
 
-```text
-log2(2048) = 11 bits
-```
+## Metricas
 
-## Validacao E Avaliacao
-
-Sim, validacao e importante. O script de treino usa split aleatorio por padrao:
-
-```text
-90% treino
-10% validacao
-```
-
-Metricas registradas em `metrics.csv`:
+As metricas de treino e avaliacao atualmente incluem:
 
 ```text
 loss
@@ -349,56 +356,47 @@ code_usage
 compression_ratio
 ```
 
-Indicadores iniciais de um modelo util:
+Interpretacao rapida:
+
+1. `snr_db` e `psnr_db` ajudam a medir fidelidade de reconstrucao;
+2. `perplexity` e `code_usage` ajudam a detectar colapso do codebook;
+3. `compression_ratio` e uma estimativa baseada no numero de indices latentes e em `--input-bits`.
+
+## Decisoes Atuais De Projeto
+
+As decisoes mais importantes refletidas no codigo hoje sao:
+
+1. amostras sao blocos contiguos de canais, preservando estrutura espacial local;
+2. o conjunto de teste e separado por arquivo bruto inteiro;
+3. a avaliacao salva artefatos simples em PGM/NPZ, sem depender de bibliotecas extras de visualizacao;
+4. o pipeline de pre-processamento evita transformacoes especificas de evento ou rotulagem;
+5. o treinamento prioriza reconstrucao e compressao, nao deteccao downstream.
+
+## Estado Atual Do Escopo
+
+Atualmente o repositorio implementa:
 
 ```text
-val_loss cai e estabiliza
-val_snr_db > 10 dB como minimo inicial
-val_snr_db > 15 dB e melhor
-code_usage nao fica perto de zero
-perplexity nao colapsa para poucos codigos
-compression_ratio estimado e alto o suficiente para justificar compressao com perda
+download de HDF5 brutos
+geracao de samples processados de treino
+geracao de samples holdout de teste
+treino de VQ-VAE com checkpoints
+avaliacao com metricas e reconstrucoes salvas em disco
 ```
 
-Para DAS, metricas globais de reconstrucao nao sao suficientes. Uma avaliacao posterior deve medir:
+Ainda nao implementa, de forma completa:
 
 ```text
-erro espectral por banda de frequencia
-visualizacao raw vs reconstrucao vs erro
-residual raw - reconstrucao
-preservacao de T waves e outros transientes
-impacto em deteccao/picking de eventos
+exportacao final de um formato comprimido pronto para producao
+medidas espectrais por banda
+avaliacao downstream sismologica/event-aware
+rotulagem automatica de eventos
+treinamento multi-tarefa ou classificacao
 ```
 
-## Proximos Passos Recomendados
+## Observacoes Praticas
 
-Outra IA ou desenvolvedor que continue este repositorio provavelmente deve priorizar:
-
-1. Criar `evaluate_vqvae.py` para carregar `best.pt`, reconstruir samples de validacao e salvar figuras `raw/recon/error`.
-2. Medir erro espectral por bandas relevantes, por exemplo `<0.5 Hz`, `1-6 Hz`, `2-7 Hz`, `6-8 Hz` e `2-25 Hz`.
-3. Implementar exportacao dos indices discretos do VQ-VAE e medir tamanho real comprimido com `np.savez_compressed`, `zstd` ou outro codificador entropico.
-4. Comparar reconstrucao usando VQ-VAE contra baselines simples, como decimacao de canais, downsampling temporal ou compressao `float16`.
-5. Separar um conjunto de janelas com T waves conhecidas para avaliar preservacao de eventos, sem confundir isso com deteccao geral de eventos.
-6. Futuramente adicionar uma cabeca de classificacao ou treinamento multi-tarefa/event-aware.
-
-## Escopo Atual
-
-Este repositorio atualmente implementa:
-
-```text
-1. download de subconjuntos brutos DAS
-2. extracao de blocos canal-tempo
-3. treino de VQ-VAE para reconstrucao/compressao com perda
-```
-
-Ainda nao implementa:
-
-```text
-treinamento event-aware
-cabecas de classificacao
-deteccao explicita de T waves
-formato final de exportacao comprimida
-avaliacao sismologica downstream completa
-```
-
-Esses itens sao extensoes naturais depois de validar reconstrucao, comportamento do codebook e taxa real de compressao.
+1. `prepare_training_data.py` e `prepare_test_data.py` podem reutilizar arquivos HDF5 ja baixados localmente;
+2. `prepare_test_data.py` depende do manifesto de treino para garantir separacao holdout;
+3. `evaluate_vqvae.py` pode ser usado tanto em `processed_samples_test` quanto em qualquer outro diretorio de samples compativel;
+4. se voce alterar a convenção de dataset HDF5, caminhos ou formatos de sample, vale revisar os defaults documentados aqui e nos argumentos de cada script.

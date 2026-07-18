@@ -15,10 +15,13 @@ import sys
 import time
 from pathlib import Path
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import h5py
 import numpy as np
 
-from prepare_training_data import (
+from data.prepare_training_data import (
     GB,
     DEFAULT_WINDOWS,
     append_manifest_row,

@@ -6,5 +6,6 @@
 
 h5py
 numpy
+scikit-learn
 torch
 tqdm

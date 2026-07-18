@@ -38,3 +38,7 @@ checkpoints/
 Thumbs.db
 *.swp
 *.swo
+
+*.png
+*.pdf
+*.txt

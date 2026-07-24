@@ -9,9 +9,9 @@ from pathlib import Path
 import sys
 
 if __package__ in {None, ""}:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from detection.pipeline import (
+from detection.core.pipeline import (
     evaluate_loaded_samples,
     label_events_from_references,
     load_config,
@@ -20,7 +20,7 @@ from detection.pipeline import (
     sanitize_config,
     write_csv,
 )
-from detection.evaluate_detection_pipeline import apply_overrides
+from detection.cli.evaluate_detection_pipeline import apply_overrides
 
 
 def parse_args() -> argparse.Namespace:

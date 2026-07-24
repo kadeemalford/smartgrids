@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Utilities for lightweight DAS event detection and hyperparameter evaluation.
 
 This module intentionally focuses on post-processing over already extracted
@@ -480,6 +479,10 @@ def detect_events_in_block(sample: LoadedSample, config: DetectionConfig) -> dic
                 "max_channel_energy_fraction": max_channel_energy_fraction,
                 "top_quartile_energy_fraction": top_quartile_energy_fraction,
                 "peak_index": int(peak_index),
+                "channel_pick_times_json": json.dumps(
+                    {int(channel_index): float(pick_time) for channel_index, pick_time in zip(support_channel_indices, supported_pick_times, strict=False)}
+                ),
+                "support_channel_indices_json": json.dumps([int(channel_index) for channel_index in support_channel_indices]),
                 "date": sample.date,
                 "source_filename": sample.source_filename,
                 **band_features,

@@ -1,59 +1,100 @@
-# Extensao Do Artigo De DAS Multiplexado
+# SmartGrids DAS
 
-Este repositorio nao tem como objetivo apenas reproduzir um pipeline tecnico isolado. A proposta real do projeto e usar o artigo de referencia em `bibliography/artigo_smartgrid_das.pdf` como base e, a partir dele, desenvolver melhorias metodologicas que possam sustentar um novo artigo descrevendo o que foi alterado, testado e observado.
+Este repositório reúne experimentos com dados de *Distributed Acoustic Sensing* (DAS) offshore. A ideia central é estudar duas melhorias práticas para lidar com dados DAS de grande volume: compactação aprendida dos sinais e filtragem leve de falsos positivos em candidatos a eventos.
 
-A primeira frente implementada neste repositorio foi a compactacao dos dados de saida do DAS com VQ-VAE. Esse ponto nao e o foco central do artigo de referencia, mas aparece como uma direcao relevante dado o volume de dados envolvido em aquisicoes continuas. Mais recentemente, o repositorio passou a incluir tambem uma frente leve de deteccao e calibracao de pos-processamento, pensada como infraestrutura experimental para testar melhorias downstream sem depender de novos modelos grandes.
+O projeto foi motivado pelo cenário do estudo “Multiplexed Distributed Acoustic Sensing offshore Central Oregon”, que mostra o uso de DAS multiplexado em cabo submarino. Este repositório não tenta reproduzir toda a cadeia científica desse estudo. Em vez disso, implementa componentes experimentais menores, reprodutíveis e fáceis de avaliar separadamente.
 
-O foco atual e um pipeline simples e reproduzivel para:
+## O Que Este Projeto Faz
 
-1. baixar arquivos HDF5 brutos do experimento;
-2. extrair amostras canal-tempo processadas;
-3. treinar um VQ-VAE convolucional 2D;
-4. criar um conjunto holdout de teste sem sobreposicao com treino;
-5. avaliar checkpoints e salvar metricas e reconstrucoes;
-6. testar uma camada leve de deteccao/pos-processamento sobre samples ja extraidos;
-7. calibrar hiperparametros dessa etapa com avaliacao reproduzivel.
+O repositório tem duas frentes principais.
 
-Em termos práticos:
+1. **Compactação de dados DAS com VQ-VAE**
 
-```text
-arquivos HDF5 brutos -> samples [canal, tempo] -> VQ-VAE -> codigos discretos -> reconstrucao
-```
+   Dados HDF5 brutos são convertidos em blocos `[canal, tempo]`. Um VQ-VAE convolucional aprende a representar esses blocos por códigos discretos compactos e depois reconstruí-los.
 
-## Contexto
+   Fluxo resumido:
 
-O artigo de referencia investiga o uso de DAS multiplexado em cabos submarinos, mostrando a viabilidade de monitoramento continuo de eventos sismicos e de dinamica oceanica sem prejudicar a comunicacao na fibra. Dentro desse contexto, um problema pratico importante permanece em aberto: o custo de armazenar, transmitir e reutilizar grandes volumes de dados DAS gerados continuamente.
+   ```text
+   HDF5 bruto -> blocos [canal, tempo] -> VQ-VAE -> códigos discretos -> reconstrução
+   ```
 
-Este projeto parte desse ponto para propor uma extensao metodologica. Em vez de atacar diretamente toda a cadeia analitica do artigo original, a etapa inicial aqui foi isolar o problema de representacao compacta dos dados de saida do DAS e testar uma abordagem baseada em VQ-VAE. A ideia e produzir uma base experimental que, mais adiante, possa ser incorporada a um novo artigo como uma contribuicao complementar ao trabalho de referencia.
+2. **Filtro leve de falsos positivos**
 
-Em outras palavras, o repositorio atual deve ser lido como uma infraestrutura experimental para melhorias incrementais sobre o artigo base. A parte mais madura e a compactacao aprendida dos dados DAS com avaliacao quantitativa e qualitativa da reconstrucao. A camada de deteccao leve adicionada depois ainda e exploratoria e deve ser entendida como suporte para estudos downstream reproduziveis, nao como reproducao da pipeline cientifica completa do artigo.
+   Um pipeline de pós-processamento gera candidatos a eventos em recortes DAS, extrai características simples e treina classificadores leves para rejeitar candidatos provavelmente falsos.
 
-## Proposta Do Projeto
+   Fluxo resumido:
 
-De forma resumida, a proposta deste projeto e:
+   ```text
+   recortes DAS -> candidatos -> features -> rótulos fracos -> classificador -> candidatos filtrados
+   ```
 
-1. partir do artigo `bibliography/artigo_smartgrid_das.pdf` como referencia cientifica principal;
-2. identificar pontos tecnicos ainda pouco explorados ou apenas comentados no artigo original;
-3. implementar e medir melhorias incrementais sobre esse trabalho;
-4. consolidar essas modificacoes em um novo artigo explicando motivacao, metodo, resultados e implicacoes.
+Também existe um experimento integrado que aplica classificadores treinados em dados brutos sobre recortes reconstruídos pelo VQ-VAE. Esse teste ajuda a verificar se a compactação preserva informação suficiente para tarefas downstream.
 
-No estado atual do repositorio, a melhoria mais madura e a modelagem de compactacao com VQ-VAE para dados DAS multiplexados. Alem dela, o repositorio ja inclui uma primeira base para experimentos de deteccao leve e otimizacao de hiperparametros em pos-processamento.
+## Resultados Atuais
 
-## Estrutura Do Repositorio
+### VQ-VAE
+
+Avaliação registrada em `runs/vqvae_eval/results/summary.json`:
+
+| Métrica | Valor |
+|---|---:|
+| Amostras avaliadas | 2442 |
+| Razão de compressão estimada | 744,73 |
+| SNR médio | 9,09 dB |
+| PSNR médio | 27,47 dB |
+| Correlação média | 0,9017 |
+| RMSE médio denormalizado | 0,3386 |
+| MAE médio denormalizado | 0,2441 |
+| Códigos únicos globais | 1141 / 2048 |
+
+Esses números indicam boa compactação e reconstrução global, mas não garantem que todos os detalhes relevantes para análise sismológica sejam preservados.
+
+### Filtro De Falsos Positivos
+
+Avaliação registrada em `runs/false_positive_filter/model_random_forest/summary.json`:
+
+| Item | Valor |
+|---|---:|
+| Candidatos gerados | 932 |
+| Rótulos positivos | 32 |
+| Rótulos negativos | 458 |
+| Rótulos ignorados | 442 |
+| Linhas supervisionadas usadas | 490 |
+| Holdout positivo | 10 |
+| Holdout negativo | 92 |
+| F1 dos candidatos brutos no holdout | 0,1786 |
+| F1 do `random_forest` no holdout | 1,0000 |
+| Falsos positivos por hora no holdout | 0,00 |
+
+Esse resultado deve ser lido com cautela: os rótulos são fracos e parcialmente derivados por revisão automática. Ele é útil como experimento preliminar de pós-processamento, não como validação operacional completa.
+
+### Classificação Em Dados Reconstruídos
+
+Avaliação registrada em `runs/false_positive_filter/vqvae_reconstruction/reconstruction_summary.json`:
+
+| Métrica | Valor |
+|---|---:|
+| Recortes reconstruídos | 32 |
+| Correlação média | 0,3585 |
+| SNR médio | -1,01 dB |
+| RMSE relativo médio | 1,1256 |
+| Razão de compressão média | 696,56 |
+
+Quando os classificadores treinados em features dos dados brutos foram avaliados sobre reconstruções do VQ-VAE, o melhor F1 caiu para aproximadamente 0,3019. Isso mostra que a compactação atual é promissora para armazenamento/representação, mas ainda não deve ser assumida como transparente para tarefas de detecção.
+
+## Estrutura Útil Do Repositório
 
 ```text
 .
-├── bibliography/                         # Artigos e materiais suplementares
-├── data/                                 # Download e preparacao de dados DAS
-├── detection/                            # Deteccao leve e otimizacao de hiperparametros
-├── ooi24_data_example_and_cable_info.ipynb
-├── requirements.txt
-├── vqvae/                                # Treino e avaliacao de compactacao com VQ-VAE
-├── training_data/                        # Saida local ignorada pelo git
-└── runs/                                 # Checkpoints e metricas locais ignorados pelo git
+├── data/                 # Download e preparação de dados HDF5 para treino/teste
+├── detection/            # Geração de candidatos, rotulagem fraca e classificadores leves
+├── vqvae/                # Treino, avaliação e reconstrução com VQ-VAE
+├── requirements.txt      # Dependências Python
+├── training_data/        # Dados locais gerados ou baixados, ignorados pelo git
+└── runs/                 # Métricas, modelos e saídas experimentais, ignorados pelo git
 ```
 
-Arquivos e diretorios gerados localmente, como `training_data/`, `runs/`, `.pt`, `.npy`, `.npz` e `.csv`, sao ignorados pelo git.
+Arquivos grandes e resultados locais, como HDF5, checkpoints `.pt`, arrays `.npy`/`.npz` e CSVs massivos, normalmente ficam em `training_data/` ou `runs/` e não são versionados.
 
 ## Ambiente
 
@@ -66,80 +107,52 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Dependencias atuais:
+Dependências principais:
 
 ```text
 h5py
 numpy
+scikit-learn
 torch
 tqdm
+xgboost
 ```
 
 ## Dados
 
-Os dados OOI DAS 2024 sao acessados no formato:
-
-```text
-http://piweb.ooirsn.uw.edu/das24/data/{date}/dphi/{arquivo}.hdf5
-```
-
-Exemplo:
-
-```text
-http://piweb.ooirsn.uw.edu/das24/data/20240508/dphi/000005.hdf5
-```
-
-Os scripts deste repositorio assumem os dias atualmente suportados em `DEFAULT_WINDOWS`:
-
-```text
-20240506
-20240507
-20240508
-20240509
-20240510
-```
-
-Cada arquivo bruto contem um dataset 2D em `data`, com formato geral:
+Os scripts trabalham com arquivos HDF5 de DAS no formato geral:
 
 ```text
 [tempo, canal]
 ```
 
-O pipeline de pre-processamento converte isso para samples no formato:
+Durante a preparação, os dados são convertidos para amostras no formato usado pelos modelos:
 
 ```text
 [canal, tempo]
 ```
 
-Observacao sobre unidade de tamanho: os scripts usam GB decimal.
+O caminho local padrão para dados brutos é:
+
+```text
+training_data/raw_data/{data}/{arquivo}.hdf5
+```
+
+O projeto usa GB decimal ao controlar tamanho de download/processamento:
 
 ```text
 1 GB = 1.000.000.000 bytes
 ```
 
-Para comparar com tamanhos reportados pelo sistema, prefira:
-
-```bash
-du -sh --si training_data/raw_data/
-```
-
-## Fluxo De Trabalho
+## Fluxo 1: Compactação Com VQ-VAE
 
 ### 1. Baixar Arquivos Brutos
-
-Baixe um subconjunto distribuido no tempo:
 
 ```bash
 .venv/bin/python data/download_training_data.py --gb 20 --workers 4
 ```
 
-Por padrao, os arquivos vao para:
-
-```text
-training_data/raw_data/{date}/{HHMMSS}.hdf5
-```
-
-Opcoes uteis:
+Opções úteis:
 
 ```bash
 --gb 20
@@ -149,15 +162,14 @@ Opcoes uteis:
 --flat
 ```
 
-Comportamento relevante:
+Saída típica:
 
-1. o script para quando a pasta de destino atinge o tamanho alvo;
-2. arquivos ja existentes sao pulados;
-3. um manifesto de download e escrito em `training_data/download_manifest.csv`.
+```text
+training_data/raw_data/
+training_data/download_manifest.csv
+```
 
-### 2. Gerar Samples De Treino
-
-Extraia blocos canal-tempo a partir dos HDF5 locais:
+### 2. Preparar Amostras De Treino
 
 ```bash
 .venv/bin/python data/prepare_training_data.py \
@@ -171,39 +183,14 @@ Extraia blocos canal-tempo a partir dos HDF5 locais:
   --normalization none
 ```
 
-Saidas principais:
+Saída típica:
 
 ```text
-training_data/processed_samples/sample_00000000.npy
+training_data/processed_samples/
 training_data/processed_manifest.csv
 ```
 
-Cada sample salvo tem shape:
-
-```text
-[channels, time]
-```
-
-Parametros importantes:
-
-```text
---channels-per-sample   largura do bloco de canais contiguos
---samples-per-file      quantos blocos extrair de cada HDF5
---channel-sampling      random ou even
---output-format         npy ou npz
---dtype                 float32 ou float16
---normalization         none, global-standard ou channel-standard
-```
-
-Comportamento relevante:
-
-1. o script continua a partir do proximo `sample_id` se a pasta ja existir;
-2. o manifesto registra arquivo bruto de origem, intervalo de canais e metadados basicos;
-3. se voce mudar formato, normalizacao ou geometria das amostras, evite misturar saidas antigas e novas no mesmo diretorio.
-
 ### 3. Treinar O VQ-VAE
-
-Treine o modelo com os samples processados:
 
 ```bash
 .venv/bin/python vqvae/train_vqvae.py \
@@ -218,481 +205,164 @@ Treine o modelo com os samples processados:
   --normalize per-sample
 ```
 
-Principais argumentos de treino:
+Saída típica:
 
 ```text
---recon-loss            mse, l1 ou mse_l1
---normalize             none, per-sample ou per-channel
---crop-time             crop temporal aleatorio opcional
---amp                   mixed precision em CUDA
---grad-accum-steps      acumulacao de gradiente
---resume                retoma de um checkpoint existente
---checkpoint-every      salva checkpoint intra-epoca
+runs/vqvae/best.pt
+runs/vqvae/last.pt
+runs/vqvae/metrics.csv
+runs/vqvae/config.json
 ```
 
-Saidas tipicas:
-
-```text
-runs/vqvae/
-├── best.pt
-├── last.pt
-├── metrics.csv
-├── config.json
-├── epoch_005.pt
-├── in_progress.pt
-└── interrupted.pt
-```
-
-Comportamento relevante:
-
-1. o split treino/validacao e aleatorio, controlado por `--val-fraction` e `--seed`;
-2. o treino usa early stopping fixo no codigo;
-3. `best.pt` guarda o melhor modelo segundo `val_loss`;
-4. `last.pt` guarda o estado mais recente;
-5. `--resume` restaura modelo e otimizador e continua do proximo epoch.
-
-Se houver limitacao de memoria de GPU, as alavancas mais diretas sao:
-
-```bash
---batch-size 1
---base-channels 32
---amp
---grad-accum-steps 2
---crop-time 1024
-```
-
-### 4. Gerar Samples Holdout De Teste
-
-Depois de gerar o conjunto de treino, crie um conjunto de teste sem reutilizar os mesmos arquivos brutos:
+### 4. Preparar Holdout De Teste
 
 ```bash
 .venv/bin/python data/prepare_test_data.py \
-  --processed-gb 5 \
   --raw-dir training_data/raw_data \
-  --output-dir training_data \
-  --channels-per-sample 256 \
-  --samples-per-file 4 \
+  --train-manifest training_data/processed_manifest.csv \
+  --output-dir training_data/processed_samples_test \
+  --manifest-out training_data/processed_manifest_test.csv \
+  --num-samples 2000 \
+  --channels-per-sample 512 \
   --output-format npy \
   --dtype float32 \
   --normalization none
 ```
 
-Saidas principais:
-
-```text
-training_data/processed_samples_test/sample_00000000.npy
-training_data/processed_manifest_test.csv
-```
-
-Regra central desse script:
-
-1. ele le `training_data/processed_manifest.csv`;
-2. exclui qualquer `date/source_filename` ja usado no treino;
-3. tambem evita reutilizar arquivos brutos ja consumidos por testes anteriores.
-
-Ou seja, o holdout e no nivel de arquivo HDF5 bruto, nao apenas no nivel de blocos de canais.
-
 ### 5. Avaliar Um Checkpoint
-
-Avalie um checkpoint treinado em samples de validacao ou de teste:
 
 ```bash
 .venv/bin/python vqvae/evaluate_vqvae.py \
-  --checkpoint runs/vqvae/best.pt \
+  --checkpoint runs/vqvae_512ch/best.pt \
   --samples-dir training_data/processed_samples_test \
   --output-dir runs/vqvae_eval \
   --device cuda \
   --save-images 16
 ```
 
-Saidas tipicas:
-
-```text
-runs/vqvae_eval/
-└── results/
-    ├── per_sample_metrics.csv
-    ├── summary.json
-    └── images/
-        ├── sample_0000_raw.pgm
-        ├── sample_0000_recon.pgm
-        ├── sample_0000_error.pgm
-        └── sample_0000_arrays.npz
-```
-
-O script reutiliza a configuracao principal do checkpoint quando apropriado, especialmente `normalize`, e ativa autocast em CUDA quando o checkpoint foi treinado com AMP. Por padrao, a avaliacao usa o sample completo; `--crop-time` na avaliacao passa a ser um crop central deterministico.
-
-Arquivos gerados:
-
-1. `summary.json`: medias agregadas da avaliacao;
-2. `per_sample_metrics.csv`: metricas por sample;
-3. `images/*.pgm`: visualizacao simples de `raw`, `recon` e `error`;
-4. `images/*_arrays.npz`: arrays numericos correspondentes.
-
-Metricas adicionais da avaliacao atual:
-
-1. `mse_denorm`, `rmse_denorm`, `mae_denorm`: erros na escala original do sample;
-2. `rmse_rel`, `mae_rel`: erros relativos a energia/amplitude da janela;
-3. `corr_coef`: correlacao entre sample original e reconstruido;
-4. metricas espectrais por banda, por exemplo `band_0_1Hz_mse` e `band_0_1Hz_power_error_rel`.
-
-## Modelo Atual De Compactacao
-
-O modelo implementado em `vqvae/train_vqvae.py` e um VQ-VAE convolucional 2D:
-
-```text
-entrada -> encoder CNN -> quantizador vetorial -> decoder CNN -> reconstrucao
-```
-
-Parametros estruturais principais:
-
-```text
---base-channels
---embedding-dim
---num-embeddings
---downsample-levels
---commitment-cost
-```
-
-O modelo recebe tensores com shape:
-
-```text
-[B, 1, channels, time]
-```
-
-Se `channels` ou `time` nao forem multiplos de `2 ** downsample_levels`, o codigo faz padding automatico antes do encoder e recorta a saida no decoder.
-
-## Metricas De Compactacao
-
-As metricas de treino e avaliacao atualmente incluem:
-
-```text
-loss
-recon_loss
-vq_loss
-mse
-mae
-snr_db
-psnr_db
-perplexity
-code_usage
-compression_ratio
-mse_denorm
-rmse_denorm
-mae_denorm
-rmse_rel
-mae_rel
-corr_coef
-rms_original
-band_*_mse
-band_*_power_error_rel
-```
-
-Interpretacao rapida:
-
-1. `snr_db` e `psnr_db` ajudam a medir fidelidade de reconstrucao;
-2. `perplexity` e `code_usage` ajudam a detectar colapso do codebook;
-3. `compression_ratio` e uma estimativa baseada no numero de indices latentes e em `--input-bits`.
-
-## Resultados Atuais Do VQ-VAE
-
-O experimento mais recente de avaliacao do checkpoint `runs/vqvae_512ch/best.pt` sobre `training_data/processed_samples_test` produziu um conjunto de resultados ja suficientemente informativo para documentar o comportamento da versao atual do modelo.
-
-Resumo agregado da avaliacao atual:
-
-```text
-num_samples: 2442
-compression_ratio: 744.73
-snr_db: 9.09
-psnr_db: 27.47
-corr_coef: 0.9017
-rmse_denorm: 0.3386
-mae_denorm: 0.2441
-rmse_rel: 0.3861
-mae_rel: 0.3830
-global_unique_codes: 1141 / 2048
-global_code_usage: 0.5571
-```
-
-Leitura rapida desses numeros:
-
-1. o modelo atinge compressao alta, com perda controlada mas nao desprezivel;
-2. a correlacao alta indica preservacao razoavel da estrutura global dos sinais;
-3. a diferenca entre medias e medianas sugere a existencia de samples mais dificeis ou outliers;
-4. o erro espectral cresce nas bandas mais altas, especialmente em `10-25 Hz`, o que indica maior dificuldade em preservar detalhes de alta frequencia.
-
-Os artefatos da avaliacao ficam organizados em:
-
-```text
-runs/vqvae_eval/results/
-├── summary.json
-├── per_sample_metrics.csv
-└── images/
-    ├── sample_XXXX_raw.pgm
-    ├── sample_XXXX_recon.pgm
-    ├── sample_XXXX_error.pgm
-    └── sample_XXXX_arrays.npz
-```
-
-Como interpretar essa estrutura:
-
-1. `summary.json` concentra a visao agregada do experimento e serve como referencia principal para texto, tabelas e comparacoes globais;
-2. `per_sample_metrics.csv` permite localizar distribuicoes, outliers e exemplos representativos para figuras;
-3. `images/` oferece evidencia visual direta da qualidade de reconstrucao;
-4. `*_arrays.npz` preserva os arrays numericos correspondentes para inspecoes e figuras futuras com maior controle.
-
-Observacao para um agente autonomo que venha a apoiar a escrita do artigo no futuro:
-
-1. usar `summary.json` para montar a narrativa principal de compressao versus fidelidade;
-2. usar `per_sample_metrics.csv` para selecionar exemplos bons, medianos e ruins;
-3. cruzar as metricas globais com as imagens salvas para escolher figuras explicativas;
-4. destacar que esta etapa do projeto avalia a viabilidade da compactacao aprendida como extensao ao artigo base, e nao a substituicao de toda a pipeline cientifica do trabalho original.
-
-## Decisoes Atuais De Projeto
-
-As decisoes mais importantes refletidas no codigo hoje sao:
-
-1. amostras sao blocos contiguos de canais, preservando estrutura espacial local;
-2. o conjunto de teste e separado por arquivo bruto inteiro;
-3. a avaliacao salva artefatos simples em PGM/NPZ, sem depender de bibliotecas extras de visualizacao;
-4. o pipeline de pre-processamento evita transformacoes especificas de evento ou rotulagem;
-5. o treinamento prioriza reconstrucao e compressao, nao deteccao downstream.
-
-## Estado Atual Do Escopo
-
-Atualmente o repositorio implementa de forma mais consolidada a primeira melhoria concreta sobre o artigo de referencia:
-
-```text
-download de HDF5 brutos
-geracao de samples processados de treino
-geracao de samples holdout de teste
-treino de VQ-VAE com checkpoints
-avaliacao com metricas e reconstrucoes salvas em disco
-```
-
-Tambem passa a incluir uma primeira camada leve para exploracao de deteccao downstream sem modelos grandes adicionais:
-
-```text
-avaliacao de deteccao heuristica em samples [canal, tempo]
-otimizacao automatica de hiperparametros do pos-processamento
-persistencia de best_config.json, trials.csv e summary.json
-```
-
-Ou seja, hoje o foco principal do projeto ainda esta concentrado em responder se uma abordagem de compactacao baseada em VQ-VAE consegue representar dados DAS multiplexados com uma relacao util entre taxa de compressao e fidelidade de reconstrucao.
-
-Em paralelo, o repositorio ja contem uma segunda frente experimental, ainda em fase inicial, para testar mecanismos leves de deteccao, filtragem e calibracao de pos-processamento sobre subsets do mesmo dataset.
-
-Ainda nao implementa, de forma completa, as proximas possiveis extensoes sobre o artigo base:
-
-```text
-exportacao final de um formato comprimido pronto para producao
-avaliacao downstream sismologica/event-aware
-rotulagem automatica de eventos
-treinamento multi-tarefa ou classificacao
-```
-
-## Deteccao Leve E Otimizacao
-
-Como primeira extensao no eixo de pos-processamento e extracao de sinais relevantes, o repositorio agora inclui uma pipeline leve e parametrizavel baseada em:
-
-1. filtro em banda simples no dominio da frequencia;
-2. score temporal combinando energia, suporte multi-canal e `semblance`;
-3. regras minimas de aceitacao de eventos coerentes entre canais;
-4. busca automatica de hiperparametros por `random search` ou `grid search`.
-
-Arquivos principais dessa etapa:
-
-```text
-detection/pipeline.py
-detection/evaluate_detection_pipeline.py
-detection/optimize_detection_params.py
-detection/configs/search_space.json
-```
-
-Essa versao foi desenhada para funcionar sobre os samples ja gerados pelo repositorio, sem depender de re-treino de denoiser ou phase picker externo. O objetivo imediato e criar uma base reproduzivel para calibracao de thresholds e parametros heurísticos e para testes isolados de melhorias downstream. Ela nao deve ser lida, por enquanto, como reproducao local da pipeline completa do artigo.
-
-### Filtro Leve De Falsos Positivos
-
-Como extensao modular sobre a deteccao leve, o repositorio agora tambem suporta uma etapa opcional de rejeicao de falsos positivos baseada em features tabulares extraidas por candidato de evento.
-
-Arquivos principais dessa etapa:
-
-```text
-detection/extract_detection_features.py
-detection/false_positive_filter.py
-detection/train_false_positive_filter.py
-detection/apply_false_positive_filter.py
-```
-
-Ideia central:
-
-1. usar a pipeline leve atual como gerador permissivo de candidatos;
-2. extrair features espaciais, temporais e espectrais por candidato;
-3. rotular candidatos por pareamento com eventos de referencia ou anotacao manual;
-4. treinar um classificador pequeno em `scikit-learn`;
-5. comparar candidatos brutos, heuristica simples e classificador treinado.
-
-Features atualmente extraidas incluem, entre outras:
-
-```text
-score e energia do candidato
-semblance e suporte multicanal
-dispersao temporal dos picks entre canais
-correlacao media entre canais vizinhos
-proxy linear de moveout e ajuste r2
-concentracao espacial de energia
-energia relativa em bandas 1-3, 3-6, 6-8 e 8-12 Hz
-```
-
-Observacao importante:
-
-1. a faixa `6-8 Hz` foi incluida explicitamente por causa do ruido instrumental descrito no artigo e no suplemento;
-2. esse filtro nao substitui a pipeline do artigo original;
-3. ele serve como camada leve de rejeicao de candidatos espurios em dados DAS multiplexados.
-
-### Extrair Features De Candidatos
-
-Exemplo usando o mesmo conjunto de teste da deteccao leve:
+Se não houver GPU disponível, use:
 
 ```bash
-.venv/bin/python detection/extract_detection_features.py \
-  --samples-dir training_data/processed_samples_test \
-  --manifest training_data/processed_manifest_test.csv \
-  --output-csv runs/false_positive_filter/features.csv \
-  --summary-json runs/false_positive_filter/extraction_summary.json \
-  --sample-limit 128
+--device cpu
 ```
 
-Se houver referencias e voce quiser rotular automaticamente deteccoes nao pareadas como negativas:
+Saída típica:
+
+```text
+runs/vqvae_eval/results/summary.json
+runs/vqvae_eval/results/per_sample_metrics.csv
+runs/vqvae_eval/results/images/
+```
+
+## Fluxo 2: Filtro Leve De Falsos Positivos
+
+O pipeline de detecção fica em `detection/` e pode ser executado por `make`.
+
+### Gerar Base Rotulada Fraca
 
 ```bash
---reference-csv path/to/reference_events.csv \
---label-unmatched-as-negative
+make -C detection pipeline
 ```
 
-### Treinar O Classificador
+Esse alvo executa as etapas de:
 
-Exemplo com `gradient_boosting`:
+1. construir janelas de busca para eventos conhecidos;
+2. baixar arquivos HDF5 necessários;
+3. extrair recortes centrados nesses eventos;
+4. gerar catálogo permissivo de candidatos;
+5. associar candidatos a eventos de referência;
+6. aplicar revisão automática;
+7. exportar `training_labels.csv`.
+
+Saídas típicas:
+
+```text
+runs/false_positive_filter/labels/candidate_catalog.csv
+runs/false_positive_filter/labels/candidate_catalog_labeled.csv
+runs/false_positive_filter/labels/candidate_catalog_auto_review.csv
+runs/false_positive_filter/labels/training_labels.csv
+```
+
+### Treinar O Classificador Padrão
 
 ```bash
-.venv/bin/python detection/train_false_positive_filter.py \
-  --features-csv runs/false_positive_filter/features.csv \
-  --output-dir runs/false_positive_filter/model \
-  --model-type gradient_boosting
+make -C detection train
 ```
 
-Saidas tipicas:
+Por padrão, esse alvo treina um `random_forest` em:
 
 ```text
 runs/false_positive_filter/model/
-├── model.pkl
-├── summary.json
-├── train_predictions.csv
-└── holdout_predictions.csv
 ```
 
-O `summary.json` compara pelo menos tres baselines no holdout:
-
-1. candidatos brutos sem filtro;
-2. regra heuristica simples;
-3. classificador leve treinado.
-
-### Aplicar O Filtro Treinado
-
-Depois de treinar, aplique o modelo aos candidatos extraidos:
+### Treinar Um Modelo Específico
 
 ```bash
-.venv/bin/python detection/apply_false_positive_filter.py \
-  --features-csv runs/false_positive_filter/features.csv \
-  --model runs/false_positive_filter/model/model.pkl \
-  --output-csv runs/false_positive_filter/accepted_events.csv \
-  --summary-json runs/false_positive_filter/apply_summary.json
+.venv/bin/python detection/cli/train_false_positive_filter.py \
+  --features-csv runs/false_positive_filter/labels/training_labels.csv \
+  --output-dir runs/false_positive_filter/model_random_forest \
+  --model-type random_forest
 ```
 
-O script salva:
+Modelos disponíveis no estado atual:
 
-1. candidatos aceitos em `accepted_events.csv`;
-2. candidatos rejeitados em `accepted_events_rejected.csv`.
+```text
+logistic_regression
+random_forest
+gradient_boosting
+xgboosting
+```
 
-### Avaliar Uma Configuracao
+## Fluxo 3: Reconstruir Recortes Com VQ-VAE
 
-Exemplo usando samples de teste e o manifesto correspondente:
+Este fluxo usa um checkpoint de VQ-VAE para reconstruir recortes de eventos e medir se a reconstrução preserva sinais úteis para o classificador.
 
 ```bash
-.venv/bin/python detection/evaluate_detection_pipeline.py \
-  --samples-dir training_data/processed_samples_test \
-  --manifest training_data/processed_manifest_test.csv \
-  --output-dir runs/detection_eval \
-  --sample-limit 128
+.venv/bin/python vqvae/reconstruct_samples.py \
+  --checkpoint runs/vqvae_512ch/best.pt \
+  --manifest runs/false_positive_filter/labels/table1_event_samples_manifest.csv \
+  --output-dir runs/false_positive_filter/vqvae_reconstruction/table1_event_samples \
+  --manifest-out runs/false_positive_filter/vqvae_reconstruction/table1_event_samples_manifest.csv \
+  --summary-json runs/false_positive_filter/vqvae_reconstruction/reconstruction_summary.json \
+  --device cuda
 ```
 
-Saidas tipicas:
-
-```text
-runs/detection_eval/
-├── summary.json
-├── detections.csv
-└── per_sample_metrics.csv
-```
-
-Se houver referencias em CSV, a avaliacao supervisionada tambem salva o pareamento com os eventos de referencia:
+Depois, as features podem ser recalculadas nos recortes reconstruídos e avaliadas com os modelos já treinados:
 
 ```bash
---reference-csv path/to/reference_events.csv
+.venv/bin/python detection/cli/extract_fixed_candidate_features.py \
+  --candidate-csv runs/false_positive_filter/labels/training_labels.csv \
+  --manifest runs/false_positive_filter/vqvae_reconstruction/table1_event_samples_manifest.csv \
+  --output-csv runs/false_positive_filter/vqvae_reconstruction/training_labels_reconstructed_features.csv
 ```
-
-Formato minimo esperado do CSV de referencia:
-
-```text
-sample_id,sample_path,event_time_s
-```
-
-Campos alternativos aceitos:
-
-```text
-event_time_epoch
-event_time_index
-```
-
-### Otimizar Hiperparametros
-
-Exemplo de busca aleatoria:
 
 ```bash
-.venv/bin/python detection/optimize_detection_params.py \
-  --samples-dir training_data/processed_samples_test \
-  --manifest training_data/processed_manifest_test.csv \
-  --output-dir runs/detection_optimization \
-  --search-space-json detection/configs/search_space.json \
-  --num-trials 32 \
-  --sample-limit 128
+.venv/bin/python detection/cli/evaluate_false_positive_filter.py \
+  --model-dir runs/false_positive_filter/model_random_forest \
+  --features-csv runs/false_positive_filter/vqvae_reconstruction/training_labels_reconstructed_features.csv \
+  --output-dir runs/false_positive_filter/vqvae_reconstruction/eval_random_forest
 ```
 
-Saidas tipicas:
+## Interpretação Correta Dos Experimentos
 
-```text
-runs/detection_optimization/
-├── best_config.json
-├── summary.json
-└── trials.csv
+Este projeto deve ser lido como uma infraestrutura experimental, não como um sistema operacional completo de monitoramento sísmico.
+
+Pontos importantes:
+
+1. o VQ-VAE mede compactação e reconstrução, não qualidade sismológica final;
+2. o filtro de falsos positivos usa rótulos fracos e revisão automática;
+3. os classificadores leves não substituem inspeção manual nem pipelines completos de detecção;
+4. métricas perfeitas em holdout pequeno devem ser interpretadas com cautela;
+5. o experimento com dados reconstruídos mostra que alta compressão pode degradar tarefas downstream.
+
+## Dicas De Uso
+
+Para testar rapidamente se o ambiente está funcional, comece por comandos que apenas leem resultados existentes ou treinam modelos leves. Treinar o VQ-VAE é a etapa mais custosa.
+
+Para evitar misturar experimentos incompatíveis, use diretórios de saída diferentes quando mudar parâmetros importantes, como número de canais, normalização, formato de amostra ou checkpoint.
+
+Antes de versionar arquivos, verifique se não está incluindo dados grandes ou artefatos locais:
+
+```bash
+git status --short
 ```
-
-Os hiperparametros iniciais expostos nessa etapa sao:
-
-```text
-p_threshold
-s_threshold
-semblance_win
-semblance_order
-weight_flag
-min_interpick_distance
-min_channels_with_support
-bandpass_low_hz
-bandpass_high_hz
-```
-
-## Observacoes Praticas
-
-1. `data/prepare_training_data.py` e `data/prepare_test_data.py` podem reutilizar arquivos HDF5 ja baixados localmente;
-2. `data/prepare_test_data.py` depende do manifesto de treino para garantir separacao holdout;
-3. `vqvae/evaluate_vqvae.py` pode ser usado tanto em `processed_samples_test` quanto em qualquer outro diretorio de samples compativel;
-4. se voce alterar a convenção de dataset HDF5, caminhos ou formatos de sample, vale revisar os defaults documentados aqui e nos argumentos de cada script.

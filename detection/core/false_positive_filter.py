@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Utilities for lightweight false-positive filtering over DAS event candidates."""
 
 from __future__ import annotations
@@ -50,6 +49,8 @@ def parse_label(value: Any) -> int | None:
     if isinstance(value, (int, np.integer)):
         return int(value)
     text = str(value).strip().lower()
+    if text in {"ignored", "ignore", "ignorado", "skip", "unlabeled", "unlabelled"}:
+        return None
     if text in {"1", "true", "positive", "event", "keep"}:
         return 1
     if text in {"0", "false", "negative", "noise", "reject"}:
@@ -187,6 +188,22 @@ def build_model(model_type: str, random_state: int):
             learning_rate=0.05,
             max_depth=3,
             subsample=0.8,
+            random_state=random_state,
+        )
+    if model_type == "xgboosting":
+        try:
+            from xgboost import XGBClassifier
+        except ImportError as exc:
+            raise ImportError("xgboost is required for --model-type xgboosting. Install it from requirements.txt.") from exc
+
+        return XGBClassifier(
+            n_estimators=200,
+            learning_rate=0.05,
+            max_depth=3,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            objective="binary:logistic",
+            eval_metric="logloss",
             random_state=random_state,
         )
     raise ValueError(f"Unsupported model type: {model_type}")

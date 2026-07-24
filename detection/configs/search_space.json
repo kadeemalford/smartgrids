@@ -1,0 +1,48 @@
+{
+  "space": {
+    "p_threshold": {
+      "type": "float",
+      "low": 2.0,
+      "high": 5.0
+    },
+    "s_threshold": {
+      "type": "float",
+      "low": 0.5,
+      "high": 2.5
+    },
+    "semblance_win": {
+      "type": "float",
+      "low": 0.03,
+      "high": 0.2
+    },
+    "semblance_order": {
+      "type": "int",
+      "low": 1,
+      "high": 4
+    },
+    "weight_flag": {
+      "type": "categorical",
+      "choices": [true, false]
+    },
+    "min_interpick_distance": {
+      "type": "float",
+      "low": 0.05,
+      "high": 0.5
+    },
+    "min_channels_with_support": {
+      "type": "int",
+      "low": 8,
+      "high": 64
+    },
+    "bandpass_low_hz": {
+      "type": "float",
+      "low": 0.5,
+      "high": 4.0
+    },
+    "bandpass_high_hz": {
+      "type": "float",
+      "low": 6.0,
+      "high": 20.0
+    }
+  }
+}

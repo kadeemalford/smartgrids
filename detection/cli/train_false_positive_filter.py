@@ -12,9 +12,9 @@ import sys
 import numpy as np
 
 if __package__ in {None, ""}:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from detection.false_positive_filter import (
+from detection.core.false_positive_filter import (
     FEATURE_COLUMNS,
     build_feature_matrix,
     build_model,
@@ -22,12 +22,13 @@ from detection.false_positive_filter import (
     feature_importance_map,
     heuristic_accept,
     labels_from_rows,
+    parse_label,
     predict_scores,
     read_csv_rows,
     split_rows_by_day_or_file,
     write_json,
 )
-from detection.pipeline import write_csv
+from detection.core.pipeline import write_csv
 
 
 def parse_args() -> argparse.Namespace:
@@ -38,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument(
         "--model-type",
-        choices=["logistic_regression", "random_forest", "gradient_boosting"],
+        choices=["logistic_regression", "random_forest", "gradient_boosting", "xgboosting"],
         default="gradient_boosting",
     )
     parser.add_argument(
@@ -58,7 +59,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def rows_with_labels(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    return [row for row in rows if row.get("label") not in {None, ""}]
+    return [row for row in rows if parse_label(row.get("label")) is not None]
 
 
 def attach_predictions(rows: list[dict[str, str]], scores: np.ndarray, predictions: np.ndarray) -> list[dict[str, str]]:
@@ -100,6 +101,15 @@ def main() -> int:
     x_holdout = build_feature_matrix(holdout_rows, FEATURE_COLUMNS)
     y_holdout = labels_from_rows(holdout_rows)
 
+    train_positive_count = int(np.sum(y_train == 1))
+    train_negative_count = int(np.sum(y_train == 0))
+    holdout_positive_count = int(np.sum(y_holdout == 1))
+    holdout_negative_count = int(np.sum(y_holdout == 0))
+    if train_positive_count == 0 or train_negative_count == 0:
+        raise ValueError("Training split must contain at least one positive and one negative labeled event.")
+    if holdout_positive_count == 0 or holdout_negative_count == 0:
+        raise ValueError("Holdout split must contain at least one positive and one negative labeled event.")
+
     model = build_model(args.model_type, args.seed)
     model.fit(x_train, y_train)
 
@@ -113,15 +123,6 @@ def main() -> int:
     heuristic_holdout_pred = np.asarray([int(heuristic_accept(row)) for row in holdout_rows], dtype=np.int64)
     raw_train_pred = np.ones_like(y_train)
     raw_holdout_pred = np.ones_like(y_holdout)
-
-    train_positive_count = int(np.sum(y_train == 1))
-    train_negative_count = int(np.sum(y_train == 0))
-    holdout_positive_count = int(np.sum(y_holdout == 1))
-    holdout_negative_count = int(np.sum(y_holdout == 0))
-    if train_positive_count == 0 or train_negative_count == 0:
-        raise ValueError("Training split must contain at least one positive and one negative labeled event.")
-    if holdout_positive_count == 0 or holdout_negative_count == 0:
-        raise ValueError("Holdout split must contain at least one positive and one negative labeled event.")
 
     summary = {
         "dataset": {

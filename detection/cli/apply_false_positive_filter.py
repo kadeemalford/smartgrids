@@ -10,10 +10,10 @@ import pickle
 import sys
 
 if __package__ in {None, ""}:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from detection.false_positive_filter import build_feature_matrix, predict_scores, read_csv_rows, write_json
-from detection.pipeline import write_csv
+from detection.core.false_positive_filter import build_feature_matrix, predict_scores, read_csv_rows, write_json
+from detection.core.pipeline import write_csv
 
 
 def parse_args() -> argparse.Namespace:
